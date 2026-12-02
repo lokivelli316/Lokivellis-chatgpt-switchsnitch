@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-import hashlib, json, os, secrets, socket, struct, subprocess, threading, time, uuid
+import hashlib, hmac, json, os, secrets, socket, struct, subprocess, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT=Path.home()/".switchsnitch"; ROOT.mkdir(mode=0o700,exist_ok=True)
 TOKEN=ROOT/"token"; RECEIPTS=ROOT/"receipts.jsonl"; PORT_FILE=ROOT/"port"; SOCK=ROOT/"decision.sock"
+DECISION_TIMEOUT_S=5
+# What the extension may report. Decision outcomes also need the matching operator decision.
+EXTENSION_EVENT_TYPES={"EXTENSION_RECEIPT","RESTORE_ATTEMPTED","RESTORE_VERIFIED","RESTORE_FAILED","ACCEPTED"}
+DECISION_FOR_OUTCOME={"ACCEPTED":"ACCEPT","RESTORE_ATTEMPTED":"RESTORE","RESTORE_VERIFIED":"RESTORE","RESTORE_FAILED":"RESTORE"}
 SPEC_VERSION="1.0.0"; EXPECTED_SPEC_SHA256="e073e35744fe8c3bfe3d790e1ddecdeb79ea75c27ba2a9d817a8d165808b2498"; SPEC_FILE=Path(__file__).resolve().parents[1]/"SWITCHSNITCH_SECURITY_STATE_MACHINE_SPEC_v1.0.0.md"
 SCHEMA_VERSION=1; DECISION_TTL=120; SUPPRESSION_TTL=900
 SERVICE="Lokivelli-SwitchSnitch"
@@ -37,9 +41,11 @@ def receipt(event_type,data=None,fsync=False):
     global receipt_seq
     with lock:
         receipt_seq+=1
-        r={"schema_version":SCHEMA_VERSION,"spec_version":SPEC_VERSION,"spec_sha256":SPEC_SHA256,
-           "receipt_sequence":receipt_seq,"event_type":event_type,"ts":now(),"token_fingerprint":token_fp()}
-        if data:r.update(data)
+        # Caller data first, integrity fields last: nothing a caller sends can
+        # overwrite the sequence, spec hash, timestamp or token fingerprint.
+        r=dict(data or {})
+        r.update({"schema_version":SCHEMA_VERSION,"spec_version":SPEC_VERSION,"spec_sha256":SPEC_SHA256,
+           "receipt_sequence":receipt_seq,"event_type":event_type,"ts":now(),"token_fingerprint":token_fp()})
         with RECEIPTS.open("a") as f:
             f.write(json.dumps(r,separators=(",",":"))+"\n"); f.flush()
             if fsync: os.fsync(f.fileno())
@@ -133,22 +139,39 @@ def operator_decision(action,mid):
 def socket_loop():
     try: SOCK.unlink()
     except FileNotFoundError: pass
-    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.bind(str(SOCK)); os.chmod(SOCK,0o600); s.listen(4)
+    s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    old=os.umask(0o177)          # socket is owner-only from the moment it exists
+    try: s.bind(str(SOCK))
+    finally: os.umask(old)
+    os.chmod(SOCK,0o600); s.listen(4)
+    last_posture=None
     while True:
         c,_=s.accept()
         with c:
+            c.settimeout(DECISION_TIMEOUT_S)   # a silent client can't stall later decisions
             posture="FILESYSTEM_PERMISSIONS_ONLY_WEAKER"
             try:
                 raw=c.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
                 _,uid,_=struct.unpack("3i",raw)
                 if uid==os.getuid(): posture="SO_PEERCRED_VERIFIED_RUNTIME"
-                else: c.sendall(b'{"ok":false,"reason":"PEER_UID"}\n'); continue
-            except Exception: pass
+                else:
+                    receipt("DECISION_PEER_REJECTED",{"reason":"PEER_UID"},fsync=True)
+                    try: c.sendall(b'{"ok":false,"reason":"PEER_UID"}\n')
+                    except OSError: pass
+                    continue
+            except OSError:
+                # Spec item 20 / GATE-4: without SO_PEERCRED the documented fallback is
+                # filesystem-permissions-only, and it must be receipted as weaker.
+                pass
             health["security_posture"]=posture
+            if posture!=last_posture:
+                receipt("DECISION_SOCKET_POSTURE",{"security_posture":posture},fsync=True); last_posture=posture
             try:
                 d=json.loads(c.recv(4096)); out=operator_decision(d["action"],d["mismatch_id"])
+            except socket.timeout: receipt("DECISION_CLIENT_TIMEOUT",{}); continue
             except Exception: out={"ok":False,"reason":"BAD_REQUEST"}
-            c.sendall((json.dumps(out)+"\n").encode())
+            try: c.sendall((json.dumps(out)+"\n").encode())
+            except OSError: pass
 
 def read_json(h):
     n=int(h.headers.get("content-length","0"))
@@ -169,6 +192,14 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers","content-type,x-switchsnitch-token,x-switchsnitch-surface,x-switchsnitch-chat,x-switchsnitch-expected")
         self.send_header("Access-Control-Allow-Methods","GET,POST,OPTIONS"); self.end_headers()
     def do_GET(self):
+        if self.path.startswith("/hello?nonce="):
+            # Identity check that needs no token from the caller: the bridge proves it
+            # holds the token by signing the caller's nonce. Extensions send the token
+            # only to a port that passes this check.
+            nonce=self.path.split("=",1)[1][:128]
+            if not nonce or not all(ch.isalnum() or ch in "-_" for ch in nonce): return self.reply({"ok":False},400)
+            proof=hmac.new(token_value().encode(),("switchsnitch-hello:"+nonce).encode(),hashlib.sha256).hexdigest()
+            return self.reply({"ok":True,"service":SERVICE,"proof":proof})
         if self.path=="/health":
             authorized=auth_ok(self)
             base={"ok":True,"service":SERVICE,"port":self.server.server_port,"authenticated":authorized,
@@ -178,7 +209,6 @@ class H(BaseHTTPRequestHandler):
             return self.reply(base,200 if authorized else 401)
         if not auth_ok(self): return self.reply({"ok":False,"reason":"AUTH_REJECTED"},401)
         if self.path=="/decision":
-            q=dict(x.split("=",1) for x in self.path_query.split("&") if "=" in x) if False else {}
             surface=self.headers.get("X-SwitchSnitch-Surface","")
             chat=self.headers.get("X-SwitchSnitch-Chat","")
             expected=self.headers.get("X-SwitchSnitch-Expected","")
@@ -219,8 +249,18 @@ class H(BaseHTTPRequestHandler):
             if d.get("type")!="MODEL_MISMATCH" or any(not isinstance(d.get(k),str) or not d[k] or len(d[k])>512 for k in ("surface_id","chat_id","expected_at_event","selected_at_event")) or d["surface_id"]!=self.headers.get("X-SwitchSnitch-Surface") or d["chat_id"]!=self.headers.get("X-SwitchSnitch-Chat") or d["expected_at_event"]!=self.headers.get("X-SwitchSnitch-Expected") or d["selected_at_event"]=="UNVERIFIED":return self.reply({"ok":False,"reason":"INVALID_EVENT"},400)
             with lock: return self.reply({"ok":True,"event":create_mismatch(d)})
         if self.path=="/receipt":
-            et=d.pop("event_type","EXTENSION_RECEIPT"); receipt(et,d,fsync=et in ("RESTORE_VERIFIED","RESTORE_FAILED","ACCEPTED"))
+            et=d.pop("event_type","EXTENSION_RECEIPT")
+            if et not in EXTENSION_EVENT_TYPES:
+                receipt("RECEIPT_REJECTED",{"reason":"EVENT_TYPE_NOT_ALLOWED","claimed_event_type":str(et)[:64]})
+                return self.reply({"ok":False,"reason":"EVENT_TYPE_NOT_ALLOWED"},400)
             mid=d.get("mismatch_id")
+            # Outcomes are only believed when they follow the operator's own decision
+            # (issued through the decision socket), never on a token holder's say-so.
+            need=DECISION_FOR_OUTCOME.get(et)
+            if need and not (mid in issued and (issued[mid]==need or (et=="RESTORE_FAILED" and d.get("reason")=="SURFACE_OR_CHAT_CHANGED"))):
+                receipt("RECEIPT_REJECTED",{"reason":"NO_MATCHING_OPERATOR_DECISION","claimed_event_type":et,"mismatch_id":str(mid)[:64]},fsync=True)
+                return self.reply({"ok":False,"reason":"NO_MATCHING_OPERATOR_DECISION"},409)
+            receipt(et,d,fsync=et in ("RESTORE_VERIFIED","RESTORE_FAILED","ACCEPTED"))
             e=next((x for x in pending.values() if x["mismatch_id"]==mid),None)
             if e and et=="ACCEPTED":
                 e["state"]="ACCEPTED"; suppressions[(e["surface_id"],e["chat_id"],e["selected_at_event"])]=time.time()+SUPPRESSION_TTL

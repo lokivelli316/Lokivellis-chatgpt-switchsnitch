@@ -14,9 +14,20 @@ async function headers(extra={}){
  const c=await cfg(); return {"content-type":"application/json","X-SwitchSnitch-Token":c.bridgeToken,
  "X-SwitchSnitch-Surface":surfaceId,"X-SwitchSnitch-Chat":chatId(),"X-SwitchSnitch-Expected":c.expected,...extra};
 }
+async function helloProof(token,nonce){
+ const k=await crypto.subtle.importKey("raw",new TextEncoder().encode(token),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const sig=await crypto.subtle.sign("HMAC",k,new TextEncoder().encode("switchsnitch-hello:"+nonce));
+ return [...new Uint8Array(sig)].map(b=>b.toString(16).padStart(2,"0")).join("");
+}
 async function discover(){
  const c=await cfg(); if(!c.bridgeToken)return "";
- for(const port of PORTS){const base="http://127.0.0.1:"+port;try{const r=await transport(base,"/health",{headers:await headers()});const j=await r.json();if(r.ok&&j.service==="Lokivelli-SwitchSnitch"&&j.authenticated){BRIDGE=base;await chrome.storage.local.set({bridgeHealth:j});return base}}catch{}}
+ // Find the bridge WITHOUT sending the token anywhere: each port must first prove it
+ // holds the token by signing a fresh nonce. Only a port that passes gets the token.
+ for(const port of PORTS){const base="http://127.0.0.1:"+port;try{
+  const nonce=crypto.randomUUID().replace(/-/g,"");
+  const hr=await transport(base,"/hello?nonce="+nonce,{});const hj=await hr.json();
+  if(!hr.ok||hj.service!=="Lokivelli-SwitchSnitch"||hj.proof!==await helloProof(c.bridgeToken,nonce))continue;
+  const r=await transport(base,"/health",{headers:await headers()});const j=await r.json();if(r.ok&&j.service==="Lokivelli-SwitchSnitch"&&j.authenticated){BRIDGE=base;await chrome.storage.local.set({bridgeHealth:j});return base}}catch{}}
  await chrome.storage.local.set({bridgeHealth:{ok:false,degraded:"BRIDGE_UNREACHABLE"}});return "";
 }
 function transport(base,path,options={}) {
