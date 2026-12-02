@@ -48,7 +48,7 @@ Default bridge: `http://127.0.0.1:8765`.
 
 ## Security
 
-The bridge binds to loopback only. It does not expose a LAN listener. Receipts contain model state, chat title, timestamp, and decision—not prompt/response bodies.
+The bridge binds to loopback only. It does not expose a LAN listener. Receipts contain model state, the chat's opaque ID (not its title), timestamp, and decision—not prompt/response bodies.
 
 ## Tests
 
@@ -58,3 +58,11 @@ python -m unittest discover -s tests -v
 
 ## Native Android and recovery upgrade
 Browser transport, retry and observer health have been repaired. The additive native Android companion is documented in [android/](android/README.md). Existing checkouts: run `git pull --ff-only origin main` then `bash termux/activate.sh`. APK test builds are published to [Releases](../../releases) by CI. The frozen specification is unchanged. Native restore requires stable chat identity and operator approval. Device acceptance and backend model identity are unverified.
+
+## Bridge safety (2026-12-02)
+
+- **Token-free discovery:** the extension finds the bridge by sending a random nonce to `GET /hello`. Only a port that signs it with the right token gets the token, so nothing else listening in 8765-8864 ever sees it.
+- **Outcomes follow decisions:** `/receipt` only believes ACCEPTED or RESTORE_* after the operator's own decision on the socket, and refuses unknown event types.
+- **Receipt integrity:** sequence, spec hash, timestamp and token fingerprint can't be overwritten by caller data.
+- **Decision socket:** owner-only from creation, with a per-client timeout. Without SO_PEERCRED the spec's filesystem-permissions fallback applies and is receipted as `FILESYSTEM_PERMISSIONS_ONLY_WEAKER`.
+- `tests/test_bridge_live.py` proves each of these against the running bridge.
