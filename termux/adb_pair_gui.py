@@ -54,28 +54,71 @@ pre{white-space:pre-wrap;word-break:break-word;background:#020609;border:1px sol
 <label>Host</label><input id="connectHost" value="127.0.0.1" autocomplete="off" inputmode="decimal">
 <label>Debug connection port</label><input id="connectPort" placeholder="different port from main Wireless debugging page" inputmode="numeric">
 <button class="primary" onclick="connectAdb()">CONNECT</button>
-<div class="row"><button class="ghost" onclick="refresh()">REFRESH DEVICES</button><button class="warn" onclick="disconnectAdb()">DISCONNECT</button></div>
+<div class="row"><button class="ghost" onclick="refreshDevices()">REFRESH DEVICES</button><button class="warn" onclick="disconnectAdb()">DISCONNECT</button></div>
+<button class="ghost" onclick="resetAdb()">RESET ADB SERVER</button>
 </div>
 
-<div class="card"><h2>Status</h2><pre id="out">Ready.</pre></div>
+<div class="card"><h2>Last action</h2><pre id="actionOut">Ready.</pre></div>
+<div class="card"><h2>Device status</h2><pre id="deviceOut">Checking ADB…</pre></div>
 <script>
-const out=document.getElementById('out');
-function show(msg,ok=true){out.textContent=msg;out.className=ok?'ok':'bad'}
-async function post(path,data){
-  show('Working…',true);
+const $=id=>document.getElementById(id);
+const actionOut=$('actionOut');
+const deviceOut=$('deviceOut');
+let busy=false;
+
+function render(el,msg,ok=true){el.textContent=msg;el.className=ok?'ok':'bad'}
+
+async function request(path,data,target=actionOut){
+  if(busy && path!='/api/status') return null;
+  if(path!='/api/status') busy=true;
+  render(target,'Working…',true);
   try{
-    const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+    const r=await fetch(path,{
+      method:'POST',
+      headers:{'content-type':'application/json'},
+      cache:'no-store',
+      body:JSON.stringify(data||{})
+    });
     const j=await r.json();
-    show((j.ok?'OK\n':'HOLD\n')+(j.output||j.error||''),j.ok);
-    if(path!='/api/status') setTimeout(refresh,500);
+    render(target,(j.ok?'OK\n':'HOLD\n')+(j.output||j.error||''),!!j.ok);
     return j;
-  }catch(e){show('ERROR\n'+e,false)}
+  }catch(e){
+    render(target,'ERROR\n'+String(e),false);
+    return null;
+  }finally{
+    if(path!='/api/status') busy=false;
+  }
 }
-function pair(){post('/api/pair',{host:pairHost.value.trim(),port:pairPort.value.trim(),code:pairCode.value.trim()})}
-function connectAdb(){post('/api/connect',{host:connectHost.value.trim(),port:connectPort.value.trim()})}
-function disconnectAdb(){post('/api/disconnect',{host:connectHost.value.trim(),port:connectPort.value.trim()})}
-function refresh(){post('/api/status',{})}
-refresh();
+
+async function pair(){
+  const j=await request('/api/pair',{
+    host:$('pairHost').value.trim(),
+    port:$('pairPort').value.trim(),
+    code:$('pairCode').value.trim()
+  });
+  $('pairCode').value='';
+  if(j?.ok) await refreshDevices();
+}
+async function connectAdb(){
+  const j=await request('/api/connect',{
+    host:$('connectHost').value.trim(),
+    port:$('connectPort').value.trim()
+  });
+  if(j?.ok) await refreshDevices();
+}
+async function disconnectAdb(){
+  const j=await request('/api/disconnect',{
+    host:$('connectHost').value.trim(),
+    port:$('connectPort').value.trim()
+  });
+  if(j?.ok) await refreshDevices();
+}
+async function resetAdb(){
+  const j=await request('/api/reset-adb',{});
+  if(j?.ok) await refreshDevices();
+}
+function refreshDevices(){return request('/api/status',{},deviceOut)}
+refreshDevices();
 </script>
 </main></body></html>"""
 
@@ -188,6 +231,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": False, "error": "Enter the connected host and port."}, 400)
             ok, out = run(["adb", "disconnect", f"{host}:{int(port)}"], timeout=8)
             return self.reply({"ok": ok, "output": out}, 200 if ok else 409)
+
+        if self.path == "/api/reset-adb":
+            if not shutil.which("adb"):
+                return self.reply({"ok": False, "error": "adb is not installed. Run: pkg install android-tools"}, 400)
+            ok1, out1 = run(["adb", "kill-server"], timeout=5)
+            ok2, out2 = run(["adb", "start-server"], timeout=8)
+            out = "\n".join(x for x in (out1, out2) if x)
+            return self.reply({"ok": ok2, "output": out or "ADB server restarted."}, 200 if ok2 else 500)
 
         return self.reply({"ok": False, "error": "not found"}, 404)
 
