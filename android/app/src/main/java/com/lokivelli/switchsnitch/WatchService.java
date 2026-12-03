@@ -46,11 +46,32 @@ public class WatchService extends AccessibilityService {
   if(!cid.isEmpty()){List<AccessibilityNodeInfo> ns=root.findAccessibilityNodeInfosByViewId(cid);if(ns.size()==1){String val=norm(ns.get(0).getContentDescription());if(!opaque(val))val=norm(ns.get(0).getText());if(opaque(val))out.chat=val;}}
   ArrayDeque<AccessibilityNodeInfo> q=new ArrayDeque<>();q.add(root);int n=0;List<AccessibilityNodeInfo> matches=new ArrayList<>();Set<String> ids=new LinkedHashSet<>();
   while(!q.isEmpty()&&n++<350){AccessibilityNodeInfo a=q.remove();Rect r=new Rect();a.getBoundsInScreen(r);String id=norm(a.getViewIdResourceName());boolean top=r.top>=screen.top&&r.top<screen.top+Math.max(150,screen.height()/5);
-   boolean candidate=!mid.isEmpty()?id.equals(mid):top&&id.toLowerCase(Locale.ROOT).matches(".*model.*(?:select|picker|switch|menu|button).*");
-   if(candidate&&a.isVisibleToUser()){ids.add(id);String label=norm(a.getText());if(!modelLabel(label))label=norm(a.getContentDescription());if(modelLabel(label)){matches.add(a);out.model=label;}}
+   String text=norm(a.getText());
+   String desc=norm(a.getContentDescription());
+   String label=modelLabel(text)?text:(modelLabel(desc)?desc:"");
+   boolean idCandidate=id.toLowerCase(Locale.ROOT).matches(".*model.*(?:select|picker|switch|menu|button).*");
+   boolean labelCandidate=top&&!label.isEmpty();
+   boolean candidate=!mid.isEmpty()?id.equals(mid):(top&&(idCandidate||labelCandidate));
+   if(candidate&&a.isVisibleToUser()){
+    if(!id.isEmpty())ids.add(id);
+    if(!label.isEmpty()){matches.add(a);out.model=label;}
+   }
    for(int j=0;j<a.getChildCount();j++){AccessibilityNodeInfo child=a.getChild(j);if(child!=null)q.add(child);}
   }
-  if(matches.size()==1)out.picker=matches.get(0);else out.model=UNKNOWN;
+  if(matches.size()==1){
+   out.picker=matches.get(0);
+  }else if(matches.size()>1){
+   String unique=null;boolean conflict=false;
+   for(AccessibilityNodeInfo a:matches){
+    String x=norm(a.getText());
+    if(!modelLabel(x))x=norm(a.getContentDescription());
+    if(!modelLabel(x))continue;
+    if(unique==null)unique=x;
+    else if(!eq(unique,x)){conflict=true;break;}
+   }
+   if(!conflict&&unique!=null)out.model=unique;
+   else out.model=UNKNOWN;
+  }else out.model=UNKNOWN;
   out.diag="Model selector IDs: "+String.join(", ",ids)+"; chat identity "+(out.chat.isEmpty()?"UNVERIFIED":"available");
   return out;
  }
