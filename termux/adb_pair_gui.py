@@ -11,131 +11,12 @@ START_PORT = 8877
 MAX_PORT = 8896
 MAX_BODY = 16384
 
-HTML = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>ADB Pairing Console</title>
-<style>
-:root{color-scheme:dark;--bg:#05090c;--panel:#0b1218;--line:#183242;--cyan:#00d9ff;--green:#39ff14;--orange:#ff9d00;--text:#f3f7fa;--muted:#9db0bc;--bad:#ff5b45}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:20px}
-main{max-width:760px;margin:auto;padding:18px}h1{font-size:30px;margin:0 0 8px;color:var(--cyan)}.sub{color:var(--muted);margin-bottom:18px;line-height:1.35}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px;margin:14px 0}label{display:block;font-weight:800;margin:14px 0 8px}
-input{width:100%;min-height:58px;border-radius:12px;border:2px solid #244a60;background:#020609;color:white;padding:10px 14px;font-size:23px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{width:100%;min-height:60px;border:0;border-radius:13px;font-size:21px;font-weight:900;margin-top:12px;padding:10px}
-.primary{background:var(--green);color:#061006}.secondary{background:var(--cyan);color:#001317}.warn{background:var(--orange);color:#1a0d00}.ghost{background:#13232e;color:white;border:1px solid #29516a}
-pre{white-space:pre-wrap;word-break:break-word;background:#020609;border:1px solid #193447;border-radius:12px;padding:14px;min-height:96px;font-size:17px;line-height:1.45}
-.ok{color:var(--green)}.bad{color:var(--bad)}.small{font-size:16px;color:var(--muted)}
-@media(max-width:520px){body{font-size:19px}.row{grid-template-columns:1fr}h1{font-size:27px}}
-</style>
-</head>
-<body><main>
-<h1>ADB Pairing Console</h1>
-<div class="sub">Large-control local console for Android Wireless Debugging. Nothing leaves <b>127.0.0.1</b>.</div>
-
-<div class="card">
-<button id="openSettingsBtn" type="button" class="secondary">OPEN WIRELESS DEBUGGING SETTINGS</button>
-<div class="small">Use “Pair device with pairing code” for the temporary pairing port. The main Wireless debugging page uses a different connection port.</div>
-</div>
-
-<div class="card">
-<h2>1. Pair</h2>
-<label>Host</label><input id="pairHost" value="127.0.0.1" autocomplete="off" inputmode="decimal">
-<div class="row">
-<div><label>Pairing port</label><input id="pairPort" placeholder="e.g. 37431" inputmode="numeric"></div>
-<div><label>6-digit code</label><input id="pairCode" placeholder="123456" inputmode="numeric" maxlength="6"></div>
-</div>
-<button id="pairBtn" type="button" class="primary">PAIR DEVICE</button>
-</div>
-
-<div class="card">
-<h2>2. Connect</h2>
-<label>Host</label><input id="connectHost" value="127.0.0.1" autocomplete="off" inputmode="decimal">
-<label>Debug connection port</label><input id="connectPort" placeholder="different port from main Wireless debugging page" inputmode="numeric">
-<button id="connectBtn" type="button" class="primary">CONNECT</button>
-<div class="row"><button id="refreshBtn" type="button" class="ghost">REFRESH DEVICES</button><button id="disconnectBtn" type="button" class="warn">DISCONNECT</button></div>
-<button id="resetBtn" type="button" class="ghost">RESET ADB SERVER</button>
-</div>
-
-<div class="card"><h2>Last action</h2><pre id="actionOut">Ready.</pre></div>
-<div class="card"><h2>Device status</h2><pre id="deviceOut">Checking ADB…</pre></div>
-<script>
-const $=id=>document.getElementById(id);
-const actionOut=$('actionOut');
-const deviceOut=$('deviceOut');
-let busy=false;
-
-function render(el,msg,ok=true){el.textContent=msg;el.className=ok?'ok':'bad'}
-function setBusyButton(id,busyText,busyState){
-  const b=$(id); if(!b) return;
-  if(busyState){b.dataset.label=b.textContent;b.textContent=busyText;b.disabled=true;b.style.opacity='0.65'}
-  else{b.textContent=b.dataset.label||b.textContent;b.disabled=false;b.style.opacity='1'}
+ROOT = Path(__file__).resolve().parent
+STATIC = {
+    "/": ("adb_pair_gui.html", "text/html; charset=utf-8"),
+    "/adb_pair_gui.js": ("adb_pair_gui.js", "application/javascript; charset=utf-8"),
+    "/adb_pair_gui.css": ("adb_pair_gui.css", "text/css; charset=utf-8"),
 }
-
-async function request(path,data,target=actionOut){
-  if(busy && path!='/api/status') return null;
-  if(path!='/api/status') busy=true;
-  render(target,'Working…',true);
-  try{
-    const r=await fetch(path,{
-      method:'POST',
-      headers:{'content-type':'application/json'},
-      cache:'no-store',
-      body:JSON.stringify(data||{})
-    });
-    const j=await r.json();
-    render(target,(j.ok?'OK\n':'HOLD\n')+(j.output||j.error||''),!!j.ok);
-    return j;
-  }catch(e){
-    render(target,'ERROR\n'+String(e),false);
-    return null;
-  }finally{
-    if(path!='/api/status') busy=false;
-  }
-}
-
-async function pair(){
-  setBusyButton('pairBtn','PAIRING…',true);
-  try{
-    const j=await request('/api/pair',{
-      host:$('pairHost').value.trim(),
-      port:$('pairPort').value.trim(),
-      code:$('pairCode').value.trim()
-    });
-    $('pairCode').value='';
-    if(j?.ok) await refreshDevices();
-  }finally{setBusyButton('pairBtn','PAIRING…',false)}
-}
-async function connectAdb(){
-  const j=await request('/api/connect',{
-    host:$('connectHost').value.trim(),
-    port:$('connectPort').value.trim()
-  });
-  if(j?.ok) await refreshDevices();
-}
-async function disconnectAdb(){
-  const j=await request('/api/disconnect',{
-    host:$('connectHost').value.trim(),
-    port:$('connectPort').value.trim()
-  });
-  if(j?.ok) await refreshDevices();
-}
-async function resetAdb(){
-  const j=await request('/api/reset-adb',{});
-  if(j?.ok) await refreshDevices();
-}
-function refreshDevices(){return request('/api/status',{},deviceOut)}
-
-$('openSettingsBtn').addEventListener('click',()=>request('/api/open-settings',{}));
-$('pairBtn').addEventListener('click',pair);
-$('connectBtn').addEventListener('click',connectAdb);
-$('refreshBtn').addEventListener('click',refreshDevices);
-$('disconnectBtn').addEventListener('click',disconnectAdb);
-$('resetBtn').addEventListener('click',resetAdb);
-refreshDevices();
-</script>
-</main></body></html>"""
 
 def valid_host(value):
     if value in ("127.0.0.1", "localhost"):
@@ -178,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; connect-src 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'")
         self.end_headers()
 
     def reply(self, obj, code=200):
@@ -198,11 +79,15 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     def do_GET(self):
-        if self.path == "/":
-            self.headers_out(200, "text/html; charset=utf-8")
-            self.wfile.write(HTML.encode())
-        else:
-            self.reply({"ok": False, "error": "not found"}, 404)
+        asset = STATIC.get(self.path)
+        if not asset:
+            return self.reply({"ok": False, "error": "not found"}, 404)
+        name, ctype = asset
+        path = ROOT / name
+        if not path.is_file():
+            return self.reply({"ok": False, "error": f"missing static asset: {name}"}, 500)
+        self.headers_out(200, ctype)
+        self.wfile.write(path.read_bytes())
 
     def do_POST(self):
         try:
