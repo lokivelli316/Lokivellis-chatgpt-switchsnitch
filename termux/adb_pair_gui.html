@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SwitchSnitch ADB Pairing Console</title>
+<link rel="stylesheet" href="/adb_pair_gui.css">
+</head>
+<body>
+<main>
+<h1>ADB PAIRING CONSOLE</h1>
+<div class="sub">SwitchSnitch local pairing panel.</div>
+
+<section class="card">
+<h2>0. Button proof</h2>
+<button id="btnTest" type="button" class="cyan">TEST BUTTON</button>
+<div class="small"><span id="lamp" class="lamp"></span><span id="clickState">Not pressed yet.</span></div>
+</section>
+
+<section class="card">
+<h2>1. Wireless debugging</h2>
+<button id="btnSettings" type="button" class="cyan">OPEN WIRELESS DEBUGGING SETTINGS</button>
+</section>
+
+<section class="card">
+<h2>2. Pair</h2>
+<label>Host</label><input id="pairHost" value="127.0.0.1">
+<div class="row">
+<div><label>Pairing port</label><input id="pairPort" inputmode="numeric" placeholder="37431"></div>
+<div><label>6-digit code</label><input id="pairCode" inputmode="numeric" maxlength="6" placeholder="123456"></div>
+</div>
+<button id="btnPair" type="button" class="primary">PAIR DEVICE</button>
+</section>
+
+<section class="card">
+<h2>3. Connect</h2>
+<label>Host</label><input id="connectHost" value="127.0.0.1">
+<label>Debug connection port</label><input id="connectPort" inputmode="numeric" placeholder="different port from main Wireless debugging page">
+<button id="btnConnect" type="button" class="primary">CONNECT</button>
+<div class="row">
+<button id="btnRefresh" type="button">REFRESH DEVICES</button>
+<button id="btnDisconnect" type="button" class="orange">DISCONNECT</button>
+</div>
+<button id="btnReset" type="button">RESET ADB SERVER</button>
+</section>
+
+<section class="card"><h2>Last action</h2><pre id="actionOut">Ready.</pre></section>
+<section class="card"><h2>Device status</h2><pre id="deviceOut">Not checked yet.</pre></section>
+</main>
+<script src="/adb_pair_gui.js"></script>
+</body>
+</html>
