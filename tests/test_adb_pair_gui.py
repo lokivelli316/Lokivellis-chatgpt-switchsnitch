@@ -12,7 +12,7 @@ class ValidationTests(unittest.TestCase):
         js = Path("termux/adb_pair_gui.js").read_text()
         for button_id in ("btnTest","btnSettings","btnPair","btnConnect","btnRefresh","btnDisconnect","btnReset"):
             self.assertIn(f'id="{button_id}"', html)
-            self.assertIn(f"$('" + button_id + "').addEventListener", js)
+            self.assertIn(f"$('#" + button_id + "').addEventListener", js)
         self.assertIn("function boot()", js)
         self.assertIn("boot();", js)
 
