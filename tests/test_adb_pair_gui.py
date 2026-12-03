@@ -7,6 +7,15 @@ m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
 class ValidationTests(unittest.TestCase):
+    def test_frontend_assets_and_button_wiring(self):
+        html = Path("termux/adb_pair_gui.html").read_text()
+        js = Path("termux/adb_pair_gui.js").read_text()
+        for button_id in ("btnTest","btnSettings","btnPair","btnConnect","btnRefresh","btnDisconnect","btnReset"):
+            self.assertIn(f'id="{button_id}"', html)
+            self.assertIn(f"$('" + button_id + "').addEventListener", js)
+        self.assertIn("function boot()", js)
+        self.assertIn("boot();", js)
+
     def test_host(self):
         self.assertTrue(m.valid_host("127.0.0.1"))
         self.assertTrue(m.valid_host("10.0.0.2"))
