@@ -35,7 +35,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#020609;border:1px sol
 <div class="sub">Large-control local console for Android Wireless Debugging. Nothing leaves <b>127.0.0.1</b>.</div>
 
 <div class="card">
-<button class="secondary" onclick="post('/api/open-settings',{})">OPEN WIRELESS DEBUGGING SETTINGS</button>
+<button id="openSettingsBtn" type="button" class="secondary">OPEN WIRELESS DEBUGGING SETTINGS</button>
 <div class="small">Use “Pair device with pairing code” for the temporary pairing port. The main Wireless debugging page uses a different connection port.</div>
 </div>
 
@@ -46,16 +46,16 @@ pre{white-space:pre-wrap;word-break:break-word;background:#020609;border:1px sol
 <div><label>Pairing port</label><input id="pairPort" placeholder="e.g. 37431" inputmode="numeric"></div>
 <div><label>6-digit code</label><input id="pairCode" placeholder="123456" inputmode="numeric" maxlength="6"></div>
 </div>
-<button class="primary" onclick="pair()">PAIR DEVICE</button>
+<button id="pairBtn" type="button" class="primary">PAIR DEVICE</button>
 </div>
 
 <div class="card">
 <h2>2. Connect</h2>
 <label>Host</label><input id="connectHost" value="127.0.0.1" autocomplete="off" inputmode="decimal">
 <label>Debug connection port</label><input id="connectPort" placeholder="different port from main Wireless debugging page" inputmode="numeric">
-<button class="primary" onclick="connectAdb()">CONNECT</button>
-<div class="row"><button class="ghost" onclick="refreshDevices()">REFRESH DEVICES</button><button class="warn" onclick="disconnectAdb()">DISCONNECT</button></div>
-<button class="ghost" onclick="resetAdb()">RESET ADB SERVER</button>
+<button id="connectBtn" type="button" class="primary">CONNECT</button>
+<div class="row"><button id="refreshBtn" type="button" class="ghost">REFRESH DEVICES</button><button id="disconnectBtn" type="button" class="warn">DISCONNECT</button></div>
+<button id="resetBtn" type="button" class="ghost">RESET ADB SERVER</button>
 </div>
 
 <div class="card"><h2>Last action</h2><pre id="actionOut">Ready.</pre></div>
@@ -67,6 +67,11 @@ const deviceOut=$('deviceOut');
 let busy=false;
 
 function render(el,msg,ok=true){el.textContent=msg;el.className=ok?'ok':'bad'}
+function setBusyButton(id,busyText,busyState){
+  const b=$(id); if(!b) return;
+  if(busyState){b.dataset.label=b.textContent;b.textContent=busyText;b.disabled=true;b.style.opacity='0.65'}
+  else{b.textContent=b.dataset.label||b.textContent;b.disabled=false;b.style.opacity='1'}
+}
 
 async function request(path,data,target=actionOut){
   if(busy && path!='/api/status') return null;
@@ -91,13 +96,16 @@ async function request(path,data,target=actionOut){
 }
 
 async function pair(){
-  const j=await request('/api/pair',{
-    host:$('pairHost').value.trim(),
-    port:$('pairPort').value.trim(),
-    code:$('pairCode').value.trim()
-  });
-  $('pairCode').value='';
-  if(j?.ok) await refreshDevices();
+  setBusyButton('pairBtn','PAIRING…',true);
+  try{
+    const j=await request('/api/pair',{
+      host:$('pairHost').value.trim(),
+      port:$('pairPort').value.trim(),
+      code:$('pairCode').value.trim()
+    });
+    $('pairCode').value='';
+    if(j?.ok) await refreshDevices();
+  }finally{setBusyButton('pairBtn','PAIRING…',false)}
 }
 async function connectAdb(){
   const j=await request('/api/connect',{
@@ -118,6 +126,13 @@ async function resetAdb(){
   if(j?.ok) await refreshDevices();
 }
 function refreshDevices(){return request('/api/status',{},deviceOut)}
+
+$('openSettingsBtn').addEventListener('click',()=>request('/api/open-settings',{}));
+$('pairBtn').addEventListener('click',pair);
+$('connectBtn').addEventListener('click',connectAdb);
+$('refreshBtn').addEventListener('click',refreshDevices);
+$('disconnectBtn').addEventListener('click',disconnectAdb);
+$('resetBtn').addEventListener('click',resetAdb);
 refreshDevices();
 </script>
 </main></body></html>"""
@@ -212,9 +227,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"ok": False, "error": "Enter a valid host, pairing port, and 6-digit code."}, 400)
             if not shutil.which("adb"):
                 return self.reply({"ok": False, "error": "adb is not installed. Run: pkg install android-tools"}, 400)
-            ok, out = run(["adb", "pair", f"{host}:{int(port)}", code], timeout=15)
-            out = out.replace(code, "******")
-            return self.reply({"ok": ok, "output": out}, 200 if ok else 409)
+
+            endpoint = f"{host}:{int(port)}"
+            attempts = []
+            ok = False
+            out = ""
+            for attempt in range(1, 4):
+                ok, out = run(["adb", "pair", endpoint, code], timeout=15)
+                safe = out.replace(code, "******")
+                attempts.append(f"Attempt {attempt}: {safe}")
+                if ok:
+                    break
+                low = out.lower()
+                if "protocol fault" not in low and "couldn't read status message" not in low:
+                    break
+                run(["adb", "kill-server"], timeout=5)
+                run(["adb", "start-server"], timeout=8)
+            joined = "\n\n".join(attempts)
+            if not ok and ("protocol fault" in out.lower() or "couldn't read status message" in out.lower()):
+                joined += "\n\nPAIRING HOLD: Android/Termux ADB protocol fault persisted after automatic server resets. Reopen 'Pair device with pairing code' to get a fresh code + pairing port, then retry."
+            return self.reply({"ok": ok, "output": joined}, 200 if ok else 409)
 
         if self.path == "/api/connect":
             host, port = str(d.get("host", "")), str(d.get("port", ""))
